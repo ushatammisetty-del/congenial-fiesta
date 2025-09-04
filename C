@@ -1,0 +1,747 @@
+// fake_os.c
+// Fake OS in plain C using SDL2
+// Build: gcc fake_os.c -o fake_os `sdl2-config --cflags --libs` -std=c11
+
+#include <SDL.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <ctype.h>
+#include <math.h>
+
+/* ---------------- Config ---------------- */
+enum { SCREEN_W = 1280, SCREEN_H = 720, TASKBAR_H = 40 };
+enum { MAX_WINDOWS = 48, MAX_SHORTCUTS = 16, MAX_TEXT = 16384 };
+
+/* ---------------- Minimal 5x7 Font ---------------- */
+typedef struct { unsigned char rows[7]; } Glyph;
+static Glyph FONT[128];
+
+static void font_init_char(char c, unsigned char r0, unsigned char r1, unsigned char r2,
+                           unsigned char r3, unsigned char r4, unsigned char r5, unsigned char r6)
+{
+    if ((unsigned char)c >= 128) return;
+    FONT[(int)c].rows[0]=r0; FONT[(int)c].rows[1]=r1; FONT[(int)c].rows[2]=r2;
+    FONT[(int)c].rows[3]=r3; FONT[(int)c].rows[4]=r4; FONT[(int)c].rows[5]=r5; FONT[(int)c].rows[6]=r6;
+}
+
+static void font_init()
+{
+    // clear
+    memset(FONT,0,sizeof(FONT));
+    // space
+    font_init_char(' ',0x00,0x00,0x00,0x00,0x00,0x00,0x00);
+    // punctuation & digits & A-Z (subset) - adapted from C++ version
+    font_init_char('.',0x00,0x00,0x00,0x00,0x00,0x18,0x18);
+    font_init_char(',',0x00,0x00,0x00,0x00,0x00,0x18,0x10);
+    font_init_char(':',0x00,0x18,0x18,0x00,0x18,0x18,0x00);
+    font_init_char(';',0x00,0x18,0x18,0x00,0x18,0x10,0x00);
+    font_init_char('!',0x18,0x18,0x18,0x18,0x00,0x18,0x00);
+    font_init_char('?',0x1E,0x21,0x01,0x06,0x08,0x00,0x08);
+    font_init_char('(',0x08,0x10,0x10,0x10,0x10,0x10,0x08);
+    font_init_char(')',0x10,0x08,0x08,0x08,0x08,0x08,0x10);
+    font_init_char('-',0x00,0x00,0x00,0x1C,0x00,0x00,0x00);
+    font_init_char('_',0x00,0x00,0x00,0x00,0x00,0x00,0x1C);
+    font_init_char('=',0x00,0x1C,0x00,0x1C,0x00,0x00,0x00);
+    font_init_char('+',0x00,0x08,0x08,0x3E,0x08,0x08,0x00);
+    font_init_char('/',0x01,0x02,0x04,0x08,0x10,0x20,0x00);
+    font_init_char('*',0x00,0x0A,0x04,0x1F,0x04,0x0A,0x00);
+    font_init_char('%',0x30,0x32,0x04,0x08,0x13,0x03,0x00);
+    font_init_char('^',0x08,0x14,0x22,0x00,0x00,0x00,0x00);
+    font_init_char('#',0x0A,0x1F,0x0A,0x0A,0x1F,0x0A,0x00);
+    font_init_char('<',0x02,0x04,0x08,0x10,0x08,0x04,0x02);
+    font_init_char('>',0x10,0x08,0x04,0x02,0x04,0x08,0x10);
+    font_init_char('\'',0x18,0x18,0x08,0x00,0x00,0x00,0x00);
+    font_init_char('"',0x36,0x36,0x24,0x00,0x00,0x00,0x00);
+    font_init_char('\\',0x20,0x10,0x08,0x04,0x02,0x01,0x00);
+    font_init_char('[',0x1C,0x10,0x10,0x10,0x10,0x10,0x1C);
+    font_init_char(']',0x1C,0x04,0x04,0x04,0x04,0x04,0x1C);
+    font_init_char('{',0x06,0x08,0x08,0x30,0x08,0x08,0x06);
+    font_init_char('}',0x30,0x08,0x08,0x06,0x08,0x08,0x30);
+    font_init_char('|',0x08,0x08,0x08,0x08,0x08,0x08,0x08);
+    font_init_char('~',0x00,0x00,0x12,0x2C,0x00,0x00,0x00);
+
+    // digits
+    font_init_char('0',0x1E,0x21,0x23,0x25,0x29,0x31,0x1E);
+    font_init_char('1',0x08,0x18,0x08,0x08,0x08,0x08,0x1C);
+    font_init_char('2',0x1E,0x21,0x01,0x0E,0x10,0x20,0x3F);
+    font_init_char('3',0x3E,0x01,0x01,0x1E,0x01,0x01,0x3E);
+    font_init_char('4',0x02,0x06,0x0A,0x12,0x3F,0x02,0x02);
+    font_init_char('5',0x3F,0x20,0x3E,0x01,0x01,0x21,0x1E);
+    font_init_char('6',0x0E,0x10,0x20,0x3E,0x21,0x21,0x1E);
+    font_init_char('7',0x3F,0x01,0x02,0x04,0x08,0x10,0x10);
+    font_init_char('8',0x1E,0x21,0x21,0x1E,0x21,0x21,0x1E);
+    font_init_char('9',0x1E,0x21,0x21,0x1F,0x01,0x02,0x1C);
+
+    // uppercase A-Z
+    font_init_char('A',0x0E,0x11,0x11,0x1F,0x11,0x11,0x11);
+    font_init_char('B',0x3E,0x11,0x11,0x1E,0x11,0x11,0x3E);
+    font_init_char('C',0x0E,0x11,0x20,0x20,0x20,0x11,0x0E);
+    font_init_char('D',0x3C,0x12,0x11,0x11,0x11,0x12,0x3C);
+    font_init_char('E',0x3F,0x20,0x20,0x3E,0x20,0x20,0x3F);
+    font_init_char('F',0x3F,0x20,0x20,0x3E,0x20,0x20,0x20);
+    font_init_char('G',0x0E,0x11,0x20,0x27,0x21,0x11,0x0E);
+    font_init_char('H',0x11,0x11,0x11,0x1F,0x11,0x11,0x11);
+    font_init_char('I',0x1C,0x08,0x08,0x08,0x08,0x08,0x1C);
+    font_init_char('J',0x07,0x02,0x02,0x02,0x22,0x22,0x1C);
+    font_init_char('K',0x11,0x12,0x14,0x18,0x14,0x12,0x11);
+    font_init_char('L',0x20,0x20,0x20,0x20,0x20,0x20,0x3F);
+    font_init_char('M',0x11,0x1B,0x15,0x15,0x11,0x11,0x11);
+    font_init_char('N',0x11,0x19,0x15,0x13,0x11,0x11,0x11);
+    font_init_char('O',0x0E,0x11,0x11,0x11,0x11,0x11,0x0E);
+    font_init_char('P',0x3E,0x11,0x11,0x1E,0x10,0x10,0x10);
+    font_init_char('Q',0x0E,0x11,0x11,0x11,0x15,0x12,0x0D);
+    font_init_char('R',0x3E,0x11,0x11,0x1E,0x14,0x12,0x11);
+    font_init_char('S',0x1E,0x21,0x20,0x1E,0x01,0x21,0x1E);
+    font_init_char('T',0x3E,0x08,0x08,0x08,0x08,0x08,0x08);
+    font_init_char('U',0x11,0x11,0x11,0x11,0x11,0x11,0x0E);
+    font_init_char('V',0x11,0x11,0x11,0x11,0x11,0x0A,0x04);
+    font_init_char('W',0x11,0x11,0x11,0x15,0x15,0x1B,0x11);
+    font_init_char('X',0x11,0x11,0x0A,0x04,0x0A,0x11,0x11);
+    font_init_char('Y',0x11,0x11,0x0A,0x04,0x04,0x04,0x04);
+    font_init_char('Z',0x3F,0x02,0x04,0x08,0x10,0x20,0x3F);
+}
+
+/* ---------------- Basic drawing helpers ---------------- */
+static void draw_char(SDL_Renderer* r, int x, int y, char c, int scale)
+{
+    if (c >= 'a' && c <= 'z') c = (char)toupper((unsigned char)c);
+    if ((unsigned char)c >= 128) c = '?';
+    Glyph *g = &FONT[(int)c];
+    for (int row=0; row<7; ++row){
+        unsigned char bits = g->rows[row];
+        for (int col=0; col<5; ++col){
+            if (bits & (1 << (4 - col))){
+                SDL_Rect px = { x + col*scale, y + row*scale, scale, scale };
+                SDL_RenderFillRect(r, &px);
+            }
+        }
+    }
+}
+
+static void draw_text(SDL_Renderer* r, int x, int y, const char *s, int scale, int maxW)
+{
+    int cx = x, cy = y;
+    int chW = 5*scale, chH = 7*scale, sp = scale;
+    while (*s){
+        char c = *s++;
+        if (c == '\n'){ cx = x; cy += chH + sp; continue; }
+        if (maxW > 0 && (cx + chW > x + maxW)){ cx = x; cy += chH + sp; }
+        draw_char(r, cx, cy, c, scale);
+        cx += chW + sp;
+    }
+}
+
+/* ---------------- Rectangle / hit test ---------------- */
+typedef struct { int x,y,w,h; } Rect;
+static int pt_in_rect(int px,int py,const Rect* r){ return px>=r->x && py>=r->y && px<r->x+r->w && py<r->y+r->h; }
+
+/* ---------------- Windowing & OS state ---------------- */
+typedef enum { APP_NOTES=1, APP_CALC=2 } AppType;
+
+typedef struct {
+    int id;
+    AppType type;
+    Rect rect;
+    int minimized;
+    int moving;
+    int moveOffX, moveOffY;
+    char title[64];
+    int z;
+    // app state
+    char text[MAX_TEXT]; // notes or calc text
+} Window;
+
+typedef struct {
+    Window wins[MAX_WINDOWS];
+    int win_count;
+    int nextId;
+    int running;
+    int startOpen;
+    int zTop;
+    int focusedId; // 0 = none
+} OSState;
+static OSState os;
+
+/* ---------------- Shortcuts ---------------- */
+typedef struct {
+    Rect icon;
+    char name[32];
+    AppType app;
+    int clicks;
+    Uint32 lastClick;
+} Shortcut;
+static Shortcut shortcuts[MAX_SHORTCUTS];
+static int shortcut_count = 0;
+
+/* ---------------- Input ---------------- */
+static int mouseX=0, mouseY=0;
+static int mouseDown=0;
+
+/* ---------------- Utilities: windows ---------------- */
+static void focus_win(Window *w){
+    if (!w) return;
+    w->z = ++os.zTop;
+    os.focusedId = w->id;
+}
+
+static Window* get_win_by_id(int id){
+    for (int i=0;i<os.win_count;i++) if (os.wins[i].id == id) return &os.wins[i];
+    return NULL;
+}
+
+static void remove_win_by_id(int id){
+    int idx=-1;
+    for (int i=0;i<os.win_count;i++) if (os.wins[i].id==id){ idx=i; break; }
+    if (idx==-1) return;
+    for (int i=idx;i<os.win_count-1;i++) os.wins[i]=os.wins[i+1];
+    os.win_count--;
+    if (os.focusedId==id) os.focusedId=0;
+}
+
+static void toggle_minimize(Window *w){
+    if (!w) return;
+    w->minimized = !w->minimized;
+}
+
+/* ---------------- Make default windows ---------------- */
+static Window make_notes(int x,int y){
+    Window w; memset(&w,0,sizeof(w));
+    w.id = os.nextId++;
+    w.type = APP_NOTES;
+    w.rect.x = x; w.rect.y = y; w.rect.w = 520; w.rect.h = 360;
+    strncpy(w.title,"Notes",sizeof(w.title)-1);
+    w.z = ++os.zTop;
+    w.text[0] = '\0';
+    return w;
+}
+static Window make_calc(int x,int y){
+    Window w; memset(&w,0,sizeof(w));
+    w.id = os.nextId++;
+    w.type = APP_CALC;
+    w.rect.x = x; w.rect.y = y; w.rect.w = 320; w.rect.h = 420;
+    strncpy(w.title,"Calculator",sizeof(w.title)-1);
+    w.z = ++os.zTop;
+    strcpy(w.text,"0");
+    return w;
+}
+
+/* ---------------- Calculator evaluator (shunting-yard -> RPN -> eval) ---------------- */
+typedef enum { TK_NUM=1, TK_OP=2 } TokenType;
+typedef struct { TokenType t; double val; char op; } Token;
+
+static int is_op_char(char c){ return c=='+' || c=='-' || c=='*' || c=='/'; }
+static int prec(char c){ if (c=='+'||c=='-') return 1; if (c=='*'||c=='/') return 2; return 0; }
+
+/* toRPN: returns number of tokens in out array, or -1 on error */
+static int toRPN(const char *expr, Token *out, int maxOut)
+{
+    char ops[256]; int ops_top = -1;
+    int out_count = 0;
+    size_t i=0, L = strlen(expr);
+    while (i < L){
+        char c = expr[i];
+        if (isspace((unsigned char)c)){ i++; continue; }
+        if (isdigit((unsigned char)c) || c=='.'){
+            size_t j=i+1;
+            while (j < L && (isdigit((unsigned char)expr[j]) || expr[j]=='.')) j++;
+            char numbuf[64]; size_t len = j-i;
+            if (len >= sizeof(numbuf)) return -1;
+            memcpy(numbuf, expr+i, len); numbuf[len] = '\0';
+            if (out_count >= maxOut) return -1;
+            out[out_count].t = TK_NUM; out[out_count].val = atof(numbuf); out[out_count].op = 0; out_count++;
+            i = j; continue;
+        }
+        if (c == '('){ ops[++ops_top] = c; i++; continue; }
+        if (c == ')'){
+            while (ops_top >= 0 && ops[ops_top] != '('){
+                if (out_count >= maxOut) return -1;
+                out[out_count].t = TK_OP; out[out_count].op = ops[ops_top--]; out_count++;
+            }
+            if (ops_top < 0) return -1; // mismatched
+            ops_top--; i++; continue;
+        }
+        if (is_op_char(c)){
+            while (ops_top >= 0 && is_op_char(ops[ops_top]) && prec(ops[ops_top]) >= prec(c)){
+                if (out_count >= maxOut) return -1;
+                out[out_count].t = TK_OP; out[out_count].op = ops[ops_top--]; out_count++;
+            }
+            ops[++ops_top] = c; i++; continue;
+        }
+        return -1; // invalid char
+    }
+    while (ops_top >= 0){
+        if (ops[ops_top] == '(' || ops[ops_top] == ')') return -1;
+        if (out_count >= maxOut) return -1;
+        out[out_count].t = TK_OP; out[out_count].op = ops[ops_top--]; out_count++;
+    }
+    return out_count;
+}
+
+static int evalRPN(Token *rpn, int rcount, double *outVal)
+{
+    double st[256]; int st_top = -1;
+    for (int i=0;i<rcount;i++){
+        if (rpn[i].t == TK_NUM){
+            st[++st_top] = rpn[i].val;
+        } else if (rpn[i].t == TK_OP){
+            if (st_top < 1) return 0;
+            double b = st[st_top--];
+            double a = st[st_top--];
+            double v = 0;
+            switch (rpn[i].op){
+                case '+': v = a + b; break;
+                case '-': v = a - b; break;
+                case '*': v = a * b; break;
+                case '/': if (b == 0.0) return 0; v = a / b; break;
+                default: return 0;
+            }
+            st[++st_top] = v;
+        }
+    }
+    if (st_top != 0) return 0;
+    *outVal = st[0]; return 1;
+}
+
+static int eval_expr(const char *expr, double *result)
+{
+    Token rpn[512];
+    int rcount = toRPN(expr, rpn, sizeof(rpn)/sizeof(rpn[0]));
+    if (rcount < 0) return 0;
+    return evalRPN(rpn, rcount, result);
+}
+
+/* ---------------- Drawing helpers for UI primitives ---------------- */
+static void fill_rect(SDL_Renderer *r, const Rect *rc){
+    SDL_Rect s = { rc->x, rc->y, rc->w, rc->h };
+    SDL_RenderFillRect(r, &s);
+}
+static void draw_rect(SDL_Renderer *r, const Rect *rc){
+    SDL_Rect s = { rc->x, rc->y, rc->w, rc->h };
+    SDL_RenderDrawRect(r, &s);
+}
+
+/* Draw a simple button rectangle with label */
+static void draw_button(SDL_Renderer *r, const Rect *rc, const char *label, int hover)
+{
+    if (hover) SDL_SetRenderDrawColor(r, 80,140,200,255);
+    else SDL_SetRenderDrawColor(r, 65,120,180,255);
+    fill_rect(r, rc);
+    SDL_SetRenderDrawColor(r, 0,0,0,255); draw_rect(r, rc);
+    int tx = rc->x + 8;
+    int ty = rc->y + (rc->h - 7*2)/2;
+    draw_text(r, tx, ty, label, 2, -1);
+}
+
+/* Title bar for a window */
+static void draw_title_bar(SDL_Renderer *r, Window *w, int focused)
+{
+    Rect tb = { w->rect.x, w->rect.y, w->rect.w, 28 };
+    if (focused) SDL_SetRenderDrawColor(r, 30,120,200,255);
+    else SDL_SetRenderDrawColor(r, 45,80,130,255);
+    fill_rect(r, &tb);
+    SDL_SetRenderDrawColor(r, 20,20,20,255); draw_rect(r, &tb);
+    SDL_SetRenderDrawColor(r, 0,0,0,255);
+    draw_text(r, tb.x+8, tb.y+6, w->title, 2, -1);
+    // min & close buttons
+    Rect bMin = { tb.x + tb.w - 56, tb.y+6, 20, 16 };
+    Rect bClose = { tb.x + tb.w - 28, tb.y+6, 20, 16 };
+    SDL_SetRenderDrawColor(r, 250,215,0,255); fill_rect(r, &bMin); SDL_SetRenderDrawColor(r,0,0,0,255); draw_rect(r,&bMin);
+    SDL_SetRenderDrawColor(r, 220,60,60,255); fill_rect(r,&bClose); SDL_SetRenderDrawColor(r,0,0,0,255); draw_rect(r,&bClose);
+    SDL_SetRenderDrawColor(r,0,0,0,255);
+    draw_text(r, bMin.x+6, bMin.y+2, "-", 2, -1);
+    draw_text(r, bClose.x+6, bClose.y+2, "X", 2, -1);
+}
+
+/* compute client rect */
+static Rect client_rect(const Window *w){ Rect r = { w->rect.x+2, w->rect.y+30, w->rect.w-4, w->rect.h-32 }; return r; }
+static Rect title_bar_rect(const Window *w){ Rect r = { w->rect.x, w->rect.y, w->rect.w, 28 }; return r; }
+static Rect btn_min_rect(const Window *w){ Rect tb = title_bar_rect(w); Rect r = { tb.x + tb.w - 56, tb.y+6, 20, 16 }; return r; }
+static Rect btn_close_rect(const Window *w){ Rect tb = title_bar_rect(w); Rect r = { tb.x + tb.w - 28, tb.y+6, 20, 16 }; return r; }
+
+/* ---------------- Desktop & Taskbar drawing ---------------- */
+static void draw_taskbar(SDL_Renderer *r)
+{
+    Rect tb = {0, SCREEN_H - TASKBAR_H, SCREEN_W, TASKBAR_H};
+    SDL_SetRenderDrawColor(r, 40,40,48,255); fill_rect(r, &tb);
+    SDL_SetRenderDrawColor(r, 20,20,24,255); draw_rect(r,&tb);
+    // Start button
+    Rect start = {6, tb.y+6, 80, tb.h-12};
+    int hov = pt_in_rect(mouseX, mouseY, &start);
+    if (hov) SDL_SetRenderDrawColor(r, 90,160,90,255); else SDL_SetRenderDrawColor(r,70,140,70,255);
+    fill_rect(r, &start); SDL_SetRenderDrawColor(r,0,0,0,255); draw_rect(r,&start);
+    draw_text(r, start.x+10, start.y+8, "START", 2, -1);
+    // Taskbar window buttons
+    int x = start.x + start.w + 10;
+    for (int i=0;i<os.win_count;i++){
+        Rect b = { x, tb.y+6, 140, tb.h-12 };
+        int h = pt_in_rect(mouseX, mouseY, &b);
+        if (h) SDL_SetRenderDrawColor(r, 90,120,160,255); else SDL_SetRenderDrawColor(r,75,105,145,255);
+        fill_rect(r, &b); SDL_SetRenderDrawColor(r,0,0,0,255); draw_rect(r,&b);
+        char cap[128];
+        snprintf(cap, sizeof(cap), "%s %s", (os.focusedId && os.focusedId == os.wins[i].id) ? "■" : "□",
+                 os.wins[i].title);
+        draw_text(r, b.x+6, b.y+8, cap, 2, -1);
+        x += b.w + 8;
+    }
+    // clock
+    time_t t = time(NULL);
+    struct tm lt;
+#if defined(_WIN32)
+    localtime_s(&lt, &t);
+#else
+    localtime_r(&t, &lt);
+#endif
+    char buf[16]; snprintf(buf,sizeof(buf), "%02d:%02d", lt.tm_hour, lt.tm_min);
+    int cw = (int)strlen(buf) * (5*2 + 2) + 8;
+    Rect clockR = { SCREEN_W - cw - 12, tb.y+6, cw, tb.h-12 };
+    SDL_SetRenderDrawColor(r, 70,70,85,255); fill_rect(r, &clockR); SDL_SetRenderDrawColor(r,0,0,0,255); draw_rect(r,&clockR);
+    draw_text(r, clockR.x+8, clockR.y+8, buf, 2, -1);
+}
+
+static void draw_start_menu(SDL_Renderer *r)
+{
+    if (!os.startOpen) return;
+    Rect sm = {6, SCREEN_H - TASKBAR_H - 240, 220, 230};
+    SDL_SetRenderDrawColor(r,235,235,245,255); fill_rect(r,&sm); SDL_SetRenderDrawColor(r,0,0,0,255); draw_rect(r,&sm);
+    struct Item { const char *label; AppType app; } items[] = {
+        {"Notes", APP_NOTES},
+        {"Calculator", APP_CALC},
+        {"Exit", APP_NOTES}
+    };
+    int y = sm.y + 8;
+    for (size_t i=0;i<sizeof(items)/sizeof(items[0]);i++){
+        Rect b = { sm.x+8, y, sm.w-16, 36 };
+        int h = pt_in_rect(mouseX, mouseY, &b);
+        draw_button(r, &b, items[i].label, h);
+        // click handling is done elsewhere (on mouseDown)
+        y += 44;
+    }
+}
+
+static void draw_desktop(SDL_Renderer *r)
+{
+    SDL_SetRenderDrawColor(r, 30,34,40,255); SDL_RenderClear(r);
+    SDL_SetRenderDrawColor(r, 36,90,140,255);
+    for (int i=0;i<SCREEN_W;i+=80) SDL_RenderDrawLine(r, i, 0, i, SCREEN_H-TASKBAR_H);
+    SDL_SetRenderDrawColor(r, 28,70,110,255);
+    for (int j=0;j<SCREEN_H-TASKBAR_H;j+=80) SDL_RenderDrawLine(r, 0, j, SCREEN_W, j);
+    if (shortcut_count == 0){
+        // create two default shortcuts
+        shortcuts[0].icon.x = 24; shortcuts[0].icon.y = 24; shortcuts[0].icon.w = 80; shortcuts[0].icon.h = 80;
+        strncpy(shortcuts[0].name, "Notes", sizeof(shortcuts[0].name)-1); shortcuts[0].app = APP_NOTES; shortcuts[0].clicks=0; shortcuts[0].lastClick=0;
+        shortcuts[1].icon.x = 24; shortcuts[1].icon.y = 24+80+16; shortcuts[1].icon.w = 80; shortcuts[1].icon.h = 80;
+        strncpy(shortcuts[1].name, "Calc", sizeof(shortcuts[1].name)-1); shortcuts[1].app = APP_CALC; shortcuts[1].clicks=0; shortcuts[1].lastClick=0;
+        shortcut_count = 2;
+    }
+    for (int i=0;i<shortcut_count;i++){
+        Shortcut *sc = &shortcuts[i];
+        SDL_SetRenderDrawColor(r, 80,120,200,255); SDL_Rect s = { sc->icon.x, sc->icon.y, sc->icon.w, sc->icon.h }; SDL_RenderFillRect(r, &s);
+        SDL_SetRenderDrawColor(r, 0,0,0,255); SDL_RenderDrawRect(r, &s);
+        draw_text(r, sc->icon.x+10, sc->icon.y+28, sc->name, 2, -1);
+    }
+}
+
+/* ---------------- App rendering (Notes & Calc) ---------------- */
+static void draw_notes(SDL_Renderer *r, Window *w)
+{
+    Rect cr = client_rect(w);
+    SDL_SetRenderDrawColor(r, 250,250,245,255); fill_rect(r, &cr);
+    SDL_SetRenderDrawColor(r, 0,0,0,255); draw_rect(r,&cr);
+    int pad = 8; int sx = cr.x + pad, sy = cr.y + pad, maxW = cr.w - pad*2;
+    SDL_SetRenderDrawColor(r,0,0,0,255);
+    draw_text(r, sx, sy, w->text, 2, maxW);
+    // caret blink if focused
+    static Uint32 t0 = 0;
+    if (t0 == 0) t0 = SDL_GetTicks();
+    int showCaret = ((SDL_GetTicks() - t0) / 500) % 2 == 0 && os.focusedId && os.focusedId == w->id;
+    if (showCaret){
+        int cx = sx, cy = sy;
+        int chW = 5*2, chH = 7*2, sp = 2;
+        for (size_t i=0; w->text[i]; ++i){
+            char c = w->text[i];
+            if (c == '\n'){ cx = sx; cy += chH + sp; continue; }
+            if (maxW>0 && (cx + chW > sx + maxW)){ cx = sx; cy += chH + sp; }
+            cx += chW + sp;
+        }
+        SDL_Rect caret = { cx, cy, 2, chH };
+        SDL_RenderFillRect(r, &caret);
+    }
+}
+
+static void draw_calc(SDL_Renderer *r, Window *w)
+{
+    Rect cr = client_rect(w);
+    SDL_SetRenderDrawColor(r, 240,245,250,255); fill_rect(r, &cr);
+    SDL_SetRenderDrawColor(r, 0,0,0,255); draw_rect(r,&cr);
+    Rect disp = { cr.x+8, cr.y+8, cr.w-16, 48 };
+    SDL_SetRenderDrawColor(r,255,255,255,255); fill_rect(r, &disp);
+    SDL_SetRenderDrawColor(r,0,0,0,255); draw_rect(r,&disp);
+    draw_text(r, disp.x+8, disp.y+14, (w->text[0] ? w->text : "0"), 2, -1);
+
+    const char *labels[5][4] = {
+        {"7","8","9","/"},
+        {"4","5","6","*"},
+        {"1","2","3","-"},
+        {"0",".","=","+"},
+        {"(",")","C","<-"}
+    };
+    int rows = 5, cols = 4;
+    int bw = (cr.w - 8*2 - (cols-1)*8)/cols;
+    int bh = (cr.h - disp.h - 8*3 - (rows-1)*8)/rows;
+    char clicked[8] = {0};
+    for (int r0=0;r0<rows;r0++){
+        for (int c0=0;c0<cols;c0++){
+            Rect b = { cr.x+8 + c0*(bw+8), disp.y+disp.h+8 + r0*(bh+8), bw, bh };
+            int hov = pt_in_rect(mouseX, mouseY, &b);
+            draw_button(r, &b, labels[r0][c0], hov);
+            if (hov && mouseDown){
+                strncpy(clicked, labels[r0][c0], sizeof(clicked)-1);
+            }
+        }
+    }
+    if (clicked[0]){
+        if (strcmp(clicked,"C")==0){ strcpy(w->text,"0"); }
+        else if (strcmp(clicked,"<-")==0){ size_t L = strlen(w->text); if (L>0) w->text[L-1]=0; if (w->text[0]==0) strcpy(w->text,"0"); }
+        else if (strcmp(clicked,"=")==0){
+            double res;
+            if (eval_expr(w->text, &res)){
+                char buf[256]; snprintf(buf,sizeof(buf), "%g", res); strncpy(w->text, buf, sizeof(w->text)-1);
+            } else {
+                strncpy(w->text, "ERR", sizeof(w->text)-1);
+            }
+        } else {
+            if (strcmp(w->text,"0")==0 && (isdigit((unsigned char)clicked[0]) || clicked[0]=='(' || clicked[0]=='.')) w->text[0]=0;
+            strncat(w->text, clicked, sizeof(w->text)-strlen(w->text)-1);
+        }
+    }
+}
+
+/* ---------------- Event handling & logic ---------------- */
+static void handle_desktop_clicks()
+{
+    Rect tb = {0, SCREEN_H - TASKBAR_H, SCREEN_W, TASKBAR_H};
+    Rect start = {6, tb.y+6, 80, tb.h-12};
+    if (mouseDown && pt_in_rect(mouseX, mouseY, &start)){
+        os.startOpen = !os.startOpen; return;
+    }
+    // taskbar window buttons restore/focus
+    int x = start.x + start.w + 10;
+    for (int i=0;i<os.win_count;i++){
+        Rect b = { x, tb.y+6, 140, tb.h-12 };
+        if (mouseDown && pt_in_rect(mouseX, mouseY, &b)){
+            os.wins[i].minimized = 0;
+            focus_win(&os.wins[i]);
+        }
+        x += b.w + 8;
+    }
+    // shortcuts double-click
+    Uint32 now = SDL_GetTicks();
+    for (int i=0;i<shortcut_count;i++){
+        Shortcut *sc = &shortcuts[i];
+        if (mouseDown && pt_in_rect(mouseX, mouseY, &sc->icon)){
+            if (now - sc->lastClick < 400 && sc->clicks == 1){
+                // double -> open app
+                if (sc->app == APP_NOTES){
+                    if (os.win_count < MAX_WINDOWS) os.wins[os.win_count++] = make_notes(100 + rand()%120, 100 + rand()%120);
+                } else if (sc->app == APP_CALC){
+                    if (os.win_count < MAX_WINDOWS) os.wins[os.win_count++] = make_calc(160 + rand()%120, 140 + rand()%120);
+                }
+                sc->clicks = 0;
+            } else {
+                sc->clicks = 1; sc->lastClick = now;
+            }
+        }
+    }
+}
+
+static void handle_window_mouse(Window *w)
+{
+    if (!w) return;
+    if (w->minimized) return;
+    Rect tb = title_bar_rect(w);
+    if (!mouseDown){ w->moving = 0; return; }
+    if (!w->moving && pt_in_rect(mouseX, mouseY, &tb)){
+        w->moving = 1;
+        w->moveOffX = mouseX - w->rect.x;
+        w->moveOffY = mouseY - w->rect.y;
+        focus_win(w);
+    }
+    if (w->moving){
+        w->rect.x = mouseX - w->moveOffX;
+        w->rect.y = mouseY - w->moveOffY;
+        if (w->rect.x < -w->rect.w + 60) w->rect.x = -w->rect.w + 60;
+        if (w->rect.x > SCREEN_W - 60) w->rect.x = SCREEN_W - 60;
+        if (w->rect.y < 0) w->rect.y = 0;
+        if (w->rect.y > SCREEN_H - TASKBAR_H - 40) w->rect.y = SCREEN_H - TASKBAR_H - 40;
+    }
+}
+
+static void handle_window_clicks(Window *w)
+{
+    if (!w) return;
+    if (w->minimized) return;
+    if (mouseDown){
+        Rect rc = w->rect;
+        if (pt_in_rect(mouseX, mouseY, &btn_close_rect(w))){ remove_win_by_id(w->id); return; }
+        if (pt_in_rect(mouseX, mouseY, &btn_min_rect(w))){ toggle_minimize(w); return; }
+        if (pt_in_rect(mouseX, mouseY, &rc)) { focus_win(w); }
+    }
+}
+
+static void handle_text_input(Window *w, const SDL_Event *e)
+{
+    if (!w) return;
+    if (w->type != APP_NOTES) return;
+    if (os.focusedId != w->id) return;
+    if (e->type == SDL_TEXTINPUT){
+        char c = e->text.text[0];
+        if (c >= 32 && c <= 126){
+            size_t L = strlen(w->text);
+            if (L + 1 < sizeof(w->text)) { w->text[L] = c; w->text[L+1] = 0; }
+        }
+    } else if (e->type == SDL_KEYDOWN){
+        if (e->key.keysym.sym == SDLK_BACKSPACE){
+            size_t L = strlen(w->text); if (L>0) w->text[L-1]=0;
+        } else if (e->key.keysym.sym == SDLK_RETURN || e->key.keysym.sym == SDLK_KP_ENTER){
+            size_t L = strlen(w->text); if (L + 1 < sizeof(w->text)) { w->text[L] = '\n'; w->text[L+1]=0; }
+        } else if (e->key.keysym.sym == SDLK_TAB){
+            size_t L = strlen(w->text); if (L + 4 < sizeof(w->text)) { strcat(w->text,"    "); }
+        }
+    }
+}
+
+/* ---------------- Main ---------------- */
+int main(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    if (SDL_Init(SDL_INIT_VIDEO|SDL_INIT_TIMER) != 0){
+        fprintf(stderr, "SDL_Init error: %s\n", SDL_GetError()); return 1;
+    }
+    SDL_Window *win = SDL_CreateWindow("Fake OS (SDL2 C)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                      SCREEN_W, SCREEN_H, SDL_WINDOW_SHOWN);
+    if (!win){ fprintf(stderr, "CreateWindow error: %s\n", SDL_GetError()); SDL_Quit(); return 1; }
+    SDL_Renderer *r = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!r){ fprintf(stderr, "CreateRenderer error: %s\n", SDL_GetError()); SDL_DestroyWindow(win); SDL_Quit(); return 1; }
+
+    font_init();
+    srand((unsigned)time(NULL));
+
+    // init os state
+    memset(&os,0,sizeof(os));
+    os.running = 1; os.nextId = 1; os.zTop = 1; os.focusedId = 0;
+    // initial windows
+    os.wins[os.win_count++] = make_notes(120,120);
+    os.wins[os.win_count++] = make_calc(560,180);
+
+    SDL_StartTextInput();
+
+    SDL_Event e;
+    while (os.running){
+        while (SDL_PollEvent(&e)){
+            switch (e.type){
+                case SDL_QUIT: os.running = 0; break;
+                case SDL_MOUSEMOTION: mouseX = e.motion.x; mouseY = e.motion.y; break;
+                case SDL_MOUSEBUTTONDOWN:
+                    if (e.button.button == SDL_BUTTON_LEFT){
+                        mouseDown = 1;
+                        handle_desktop_clicks();
+                    }
+                    break;
+                case SDL_MOUSEBUTTONUP:
+                    if (e.button.button == SDL_BUTTON_LEFT){
+                        mouseDown = 0;
+                        // stop moving windows
+                        for (int i=0;i<os.win_count;i++) os.wins[i].moving = 0;
+                    }
+                    break;
+                case SDL_KEYDOWN:
+                    if (e.key.keysym.sym == SDLK_F4 && (e.key.keysym.mod & KMOD_ALT)) os.running = 0;
+                    // Calculator keyboard input when focused
+                    if (os.focusedId){
+                        Window *fw = get_win_by_id(os.focusedId);
+                        if (fw && fw->type == APP_CALC){
+                            SDL_Keycode k = e.key.keysym.sym;
+                            char pushch = 0;
+                            if (k >= SDLK_0 && k <= SDLK_9) pushch = '0' + (k - SDLK_0);
+                            else if (k == SDLK_PERIOD || k == SDLK_KP_PERIOD) pushch = '.';
+                            else if (k == SDLK_PLUS || (k == SDLK_EQUALS && (e.key.keysym.mod & KMOD_SHIFT))) pushch = '+';
+                            else if (k == SDLK_MINUS) pushch = '-';
+                            else if (k == SDLK_ASTERISK) pushch = '*';
+                            else if (k == SDLK_SLASH) pushch = '/';
+                            else if (k == SDLK_BACKSPACE){ size_t L = strlen(fw->text); if (L>0) fw->text[L-1]=0; if (fw->text[0]==0) strcpy(fw->text,"0"); }
+                            else if (k == SDLK_RETURN || k == SDLK_KP_ENTER){
+                                double res;
+                                if (eval_expr(fw->text, &res)){ char buf[256]; snprintf(buf,sizeof(buf), "%g", res); strncpy(fw->text, buf, sizeof(fw->text)-1); }
+                                else strncpy(fw->text,"ERR",sizeof(fw->text)-1);
+                            } else if (k == SDLK_c && (e.key.keysym.mod & KMOD_CTRL)) strcpy(fw->text,"0");
+                            if (pushch){
+                                if (strcmp(fw->text,"0")==0 && (isdigit((unsigned char)pushch) || pushch=='(' || pushch=='.')) fw->text[0]=0;
+                                strncat(fw->text, &pushch, 1);
+                            }
+                        }
+                    }
+                    break;
+                case SDL_TEXTINPUT:
+                case SDL_KEYUP:
+                    // Forward text input to focused notes window
+                    if (os.focusedId){
+                        Window *fw = get_win_by_id(os.focusedId);
+                        if (fw) handle_text_input(fw, &e);
+                    }
+                    break;
+            }
+        }
+
+        // window dragging
+        for (int i=0;i<os.win_count;i++) handle_window_mouse(&os.wins[i]);
+
+        // title buttons and focusing on click
+        if (mouseDown){
+            // sort windows by z descending for click capture
+            int order_idx[MAX_WINDOWS];
+            for (int i=0;i<os.win_count;i++) order_idx[i]=i;
+            // simple bubble sort by z desc
+            for (int a=0;a<os.win_count;a++) for (int b=a+1;b<os.win_count;b++)
+                if (os.wins[order_idx[b]].z > os.wins[order_idx[a]].z){
+                    int tmp = order_idx[a]; order_idx[a] = order_idx[b]; order_idx[b] = tmp;
+                }
+            for (int oi=0; oi<os.win_count; oi++){
+                Window *wp = &os.wins[order_idx[oi]];
+                handle_window_clicks(wp);
+            }
+        }
+
+        // draw
+        draw_desktop(r);
+        draw_start_menu(r);
+        // draw windows sorted by z (small to large)
+        int order_idx2[MAX_WINDOWS];
+        for (int i=0;i<os.win_count;i++) order_idx2[i]=i;
+        for (int a=0;a<os.win_count;a++) for (int b=a+1;b<os.win_count;b++)
+            if (os.wins[order_idx2[b]].z < os.wins[order_idx2[a]].z){
+                int tmp = order_idx2[a]; order_idx2[a] = order_idx2[b]; order_idx2[b] = tmp;
+            }
+        for (int oi=0;oi<os.win_count;oi++){
+            Window *wp = &os.wins[order_idx2[oi]];
+            if (wp->minimized) continue;
+            int focused = (os.focusedId && os.focusedId == wp->id);
+            draw_title_bar(r, wp, focused);
+            SDL_SetRenderDrawColor(r, 230,230,230,255);
+            Rect cr = client_rect(wp); fill_rect(r, &cr);
+            SDL_SetRenderDrawColor(r, 0,0,0,255); draw_rect(r, &cr);
+            if (wp->type == APP_NOTES) draw_notes(r, wp);
+            else if (wp->type == APP_CALC) draw_calc(r, wp);
+        }
+        draw_taskbar(r);
+
+        SDL_RenderPresent(r);
+    }
+
+    SDL_StopTextInput();
+    SDL_DestroyRenderer(r);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    return 0;
+}
